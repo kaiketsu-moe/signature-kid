@@ -1,4 +1,4 @@
-use byteorder::{LittleEndian, WriteBytesExt};
+use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -62,12 +62,27 @@ pub fn steal(src_path: &str, dst_path: &str) -> io::Result<bool> {
     dst.seek(SeekFrom::Start(0))?;
     let dos2 = ImageDosHeader::read(&mut dst)?;
 
-    // Compute offset of DataDirectory[4]
-    // Signature (4) + FileHeader (20) + OptionalHeader fixed (112 for PE32+)
-    // + 4 * sizeof(DataDirectory) (which is 8)
-    let dd_base = (dos2.e_lfanew as u64) + 4 + 20 + 112;
+    // 4.1) Detect Target Architecture (PE32 vs PE64) to find correct DataDirectory offset
+    // Signature (4) + FileHeader (20) = 24 bytes from e_lfanew
+    let opt_header_start = (dos2.e_lfanew as u64) + 24;
+    dst.seek(SeekFrom::Start(opt_header_start))?;
+    let magic = dst.read_u16::<LittleEndian>()?;
 
-    let dd4_offset = dd_base + (crate::pe::IMAGE_DIRECTORY_ENTRY_SECURITY as u64 * 8);
+    let dd_offset_from_opt = match magic {
+        0x10b => 96,  // PE32: 96 bytes fixed
+        0x20b => 112, // PE64: 112 bytes fixed
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Target is not a valid PE (unknown magic)",
+            ));
+        }
+    };
+
+    // DataDirectory[4] is Security
+    let dd4_offset = opt_header_start
+        + dd_offset_from_opt
+        + (crate::pe::IMAGE_DIRECTORY_ENTRY_SECURITY as u64 * 8);
 
     dst.seek(SeekFrom::Start(dd4_offset))?;
 
